@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src https://api.github.com; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Websiter</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f5f6fa; --card:#fff; --text:#171923; --muted:#667085; --line:#dfe2ea; --accent:#4f46e5; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0e1017; --card:#171a24; --text:#eef0f6; --muted:#9aa1b5; --line:#2b3040; --accent:#7c74ff; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui,sans-serif; padding:24px 16px; }
+  main { max-width:460px; margin:auto; }
+  h1 { margin:0; font-size:30px; letter-spacing:-.02em; }
+  p { color:var(--muted); margin:4px 0 20px; }
+  form { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:20px; display:grid; gap:14px; }
+  label { display:grid; gap:6px; font-weight:600; font-size:13px; }
+  input { font:inherit; width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:transparent; color:inherit; }
+  input[type=checkbox] { width:auto; }
+  .check { display:flex; gap:8px; align-items:center; font-weight:400; color:var(--muted); }
+  #drop { border:2px dashed var(--line); border-radius:12px; padding:14px; display:grid; gap:10px; }
+  #drop.over { border-color:var(--accent); }
+  button { font:inherit; font-weight:700; padding:12px; border:0; border-radius:10px; background:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.55; cursor:wait; }
+  #status { margin-top:16px; text-align:center; overflow-wrap:anywhere; }
+  a { color:var(--accent); font-weight:700; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Websiter</h1>
+  <p>Turn your website into an Android app.</p>
+  <form id="form">
+    <div id="drop">
+      <label>Website .zip <input id="zip" type="file" accept=".zip"></label>
+      <label>or a whole folder <input id="folder" type="file" webkitdirectory></label>
+    </div>
+    <label>App name <input id="appName" required maxlength="50" placeholder="My App"></label>
+    <label>Package ID <input id="appId" required pattern="[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+" placeholder="com.example.myapp"></label>
+    <label>Icon (PNG, optional) <input id="icon" type="file" accept="image/png"></label>
+    <label>GitHub repo <input id="repo" required value="1to10fr/Websiter"></label>
+    <label>GitHub token <input id="token" type="password" required autocomplete="off" placeholder="Contents: read/write, Actions: read"></label>
+    <label class="check"><input id="remember" type="checkbox"> Remember token on this device</label>
+    <button>Build APK</button>
+  </form>
+  <div id="status" role="status"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const say = (text, href) => {
+  $('status').textContent = text;
+  if (!href) return;
+  const a = document.createElement('a');
+  a.href = href; a.target = '_blank'; a.rel = 'noopener'; a.textContent = ' Open';
+  $('status').append(a);
+};
+
+try { $('token').value = localStorage.getItem('websiter-token') || ''; $('remember').checked = !!$('token').value; } catch {}
+
+let idTouched = false;
+$('appId').oninput = () => idTouched = true;
+$('appName').oninput = () => {
+  if (idTouched) return;
+  const slug = $('appName').value.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/^\d+/, '');
+  $('appId').value = slug ? 'app.websiter.' + slug : '';
+};
+
+const drop = $('drop');
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => {
+  e.preventDefault(); drop.classList.remove('over');
+  if (e.dataTransfer.files[0]?.name.toLowerCase().endsWith('.zip')) $('zip').files = e.dataTransfer.files;
+  else say('Drop a .zip file, or use the folder picker.');
+};
+
+async function api(path, method = 'GET', body) {
+  const res = await fetch(`https://api.github.com/repos/${$('repo').value.trim()}/${path}`, {
+    method, cache: 'no-store',
+    headers: { Authorization: 'Bearer ' + $('token').value.trim(), Accept: 'application/vnd.github+json' },
+    body: body && JSON.stringify(body)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.message || res.statusText), { status: res.status });
+  return data;
+}
+
+const base64 = blob => new Promise((done, fail) => {
+  const reader = new FileReader();
+  reader.onload = () => done(reader.result.split(',')[1] || '');
+  reader.onerror = () => fail(reader.error);
+  reader.readAsDataURL(blob);
+});
+
+function collect() {
+  const zip = $('zip').files[0];
+  const files = [];
+  if (zip) files.push(['incoming/site.zip', zip]);
+  else for (const f of $('folder').files) {
+    if (!/(^|\/)(\.git|node_modules)\//.test(f.webkitRelativePath))
+      files.push(['incoming/site/' + f.webkitRelativePath, f]);
+  }
+  if (!files.length) throw new Error('Choose a .zip or a folder first.');
+  if (files.reduce((n, [, f]) => n + f.size, 0) > 50e6) throw new Error('Keep the site under 50 MB.');
+  if ($('icon').files[0]) files.push(['incoming/icon.png', $('icon').files[0]]);
+  const config = { appName: $('appName').value, appId: $('appId').value, builtAt: Date.now() };
+  files.push(['incoming/config.json', new Blob([JSON.stringify(config)])]);
+  return files;
+}
+
+async function upload(files) {
+  const main = (await api('git/ref/heads/main')).object.sha;
+  const baseTree = (await api('git/commits/' + main)).tree.sha;
+  const tree = [];
+  for (const [path, file] of files) {
+    say(`Uploading ${tree.length + 1} of ${files.length}…`);
+    const blob = await api('git/blobs', 'POST', { content: await base64(file), encoding: 'base64' });
+    tree.push({ path, mode: '100644', type: 'blob', sha: blob.sha });
+  }
+  const next = await api('git/trees', 'POST', { base_tree: baseTree, tree });
+  const commit = await api('git/commits', 'POST', { message: 'Build ' + $('appName').value, tree: next.sha, parents: [main] });
+  // One throwaway branch, overwritten each time, so uploads never pile up in main.
+  try { await api('git/refs/heads/upload', 'PATCH', { sha: commit.sha, force: true }); }
+  catch (e) {
+    if (e.status !== 404 && e.status !== 422) throw e;
+    await api('git/refs', 'POST', { ref: 'refs/heads/upload', sha: commit.sha });
+  }
+  return commit.sha;
+}
+
+async function watch(sha) {
+  for (let i = 0; i < 180; i++) {
+    const run = (await api('actions/runs?head_sha=' + sha)).workflow_runs[0];
+    if (run?.status === 'completed') {
+      const repo = $('repo').value.trim();
+      return run.conclusion === 'success'
+        ? say('Your APK is ready.', `https://github.com/${repo}/releases/tag/build-${run.run_number}`)
+        : say('The build failed.', run.html_url);
+    }
+    say(run ? 'Building… this takes a few minutes.' : 'Waiting for the build to start…');
+    await new Promise(r => setTimeout(r, 5000));
+  }
+  say('Still building. Check the Actions tab on GitHub.');
+}
+
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  const button = e.target.querySelector('button');
+  button.disabled = true;
+  try {
+    try {
+      $('remember').checked ? localStorage.setItem('websiter-token', $('token').value) : localStorage.removeItem('websiter-token');
+    } catch {}
+    await watch(await upload(collect()));
+  } catch (err) {
+    say('Error: ' + err.message);
+  } finally {
+    button.disabled = false;
+  }
+};
+</script>
+</body>
+</html>
